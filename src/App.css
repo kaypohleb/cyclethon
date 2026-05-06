@@ -61,8 +61,8 @@
 }
 
 .route3d__Btn {
-  min-width: 40px;
-  font-size: 1rem;
+  min-width: 50px;
+  font-size: 1.5rem;
   font-weight: 600;
   letter-spacing: 0.2px;
   padding: 6px 12px;
@@ -86,7 +86,7 @@
 }
 
 .route3d__Btn:focus-visible {
-  outline: 2px solid #007aff;
+  outline: 2px solid #5c69f0;
   outline-offset: 2px;  
 }
 
@@ -100,7 +100,7 @@
 }
 
 .route3d__dropdownCaption {
-  font-size: 1rem;
+  font-size: 1.5rem;
   font-weight: 700;
   letter-spacing: 0.6px;
   color: rgba(0, 0, 0, 0.55);
@@ -133,13 +133,12 @@
 
 .route3d__dropdownPanel {
   position: absolute;
-  top: calc(100% + 12px);
+  top: calc(100% + 24px);
   right: 0;
   z-index: 10;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 12px;
   max-width: 360px;
   background: transparent;
 }
@@ -147,7 +146,7 @@
 .route3d__title {
   letter-spacing: 0.2px;
   font-family: Bebas;
-  font-size: 2rem;
+  font-size: 2.5rem;
   color: black;
 }
 
@@ -268,7 +267,7 @@
 
 .route3d__bubble--selected {
   z-index: 5;
-  border-color: #5ac8fa;
+  border-color: #5c69f0;
   width: auto;
   min-width: 40px;
   max-width: fit-content;
@@ -288,7 +287,7 @@
   transform: translateX(-50%);
   border-left: 10px solid transparent;
   border-right: 10px solid transparent;
-  border-top: 15px solid #5ac8fa;
+  border-top: 15px solid #5c69f0;
 }
 
 .route3d__bubbleCap {
@@ -434,12 +433,15 @@
 }
 
 .route3d__drawer {
+  /* Reserve space so the drawer stops at the TrackSlider. */
+  --route3d__sliderReservedH: calc(36px + 3.5rem + 1.4rem);
   position: absolute;
   top: 104px; /* below topbar */
   right: 12px;
-  bottom: 12px;
+  /* Stop 12px before the TrackSlider */
+  bottom: calc(12px + var(--route3d__sliderReservedH) + 12px);
   width: 380px;
-  max-height: 40vh;
+  max-height: none;
   z-index: 3;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.88);
@@ -463,7 +465,7 @@
 .route3d__drawerTitle {
   font-weight: 800;
   letter-spacing: 0.2px;
-  font-size: 0.95rem;
+  font-size: 1.5rem;
   color: rgba(8, 10, 12, 0.92);
 }
 
@@ -493,6 +495,27 @@
 .route3d__drawerBody {
   overflow: auto;
   padding: 8px 10px 10px;
+  scrollbar-color: #5c69f0 white; /* Firefox: thumb track */
+  scrollbar-width: thin; /* Firefox */
+}
+
+/* Itinerary drawer scrollbar (Chromium/WebKit) */
+.route3d__drawerBody::-webkit-scrollbar {
+  width: 10px;
+}
+
+.route3d__drawerBody::-webkit-scrollbar-track {
+  background: white;
+}
+
+.route3d__drawerBody::-webkit-scrollbar-thumb {
+  background: #5c69f0;
+  border-radius: 999px;
+  border: 2px solid white; /* keeps the track visibly white */
+}
+
+.route3d__drawerBody::-webkit-scrollbar-thumb:hover {
+  background: #4b57d8;
 }
 
 .route3d__drawerEmpty {
@@ -511,11 +534,27 @@
   gap: 6px;
 }
 
+
 .route3d__drawerItem {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 10px;
+}
+
+.route3d__drawerThumb {
+  flex-shrink: 0;
+  width: 100%;
+  height: auto;
+  object-fit: cover;
+  border-radius: 10px 10px 0 0;
+}
+
+.route3d__drawerItemMain {
+  flex: 1;
+  min-width: 0;
 }
 
 .route3d__drawerLink {
@@ -526,9 +565,7 @@
   padding: 8px 10px;
   border-radius: 12px;
   text-decoration: none;
-  color: rgba(8, 10, 12, 0.9);
-  background: rgba(255, 255, 255, 0.55);
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  color: black;
 }
 
 .route3d__drawerLink:hover {
@@ -536,13 +573,13 @@
   border-color: rgba(0, 0, 0, 0.14);
 }
 
-.route3d__drawerLink--selected {
+.route3d__drawerItem--selected {
   border-color: rgba(255, 59, 48, 0.5);
   box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.18) inset;
   background: rgba(255, 59, 48, 0.1);
 }
 
-.route3d__drawerLink--disabled {
+.route3d__drawerItem--disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -556,7 +593,7 @@
   border-radius: 12px;
   background: rgba(120, 200, 255, 0.16);
   border: 1px dashed rgba(0, 122, 255, 0.28);
-  color: rgba(8, 10, 12, 0.82);
+  color: black;
   cursor: pointer;
   text-align: center;
 }
@@ -566,7 +603,7 @@
   font-weight: 800;
   letter-spacing: 0.2px;
   width: fit-content;
-  color: rgba(0, 88, 200, 0.92);
+  color: #5c69f0;
 }
 
 .route3d__drawerLabel {
@@ -833,7 +870,7 @@
   padding: 0.25rem 0.75rem;
   font-size: 1rem;
   font-weight: 500;
-  color: #007aff;
+  color: #5c69f0;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   border: 1px solid rgba(0, 122, 255, 0.25);
 }
@@ -901,4 +938,31 @@
 
 .maplibregl-ctrl{
   z-index: 9999;
+}
+
+/* ── ToastPopup ─────────────────────────────────────────── */
+.toast-popup {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 9999;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+}
+
+.toast-popup__panel {
+  position: relative;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #111;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
 }

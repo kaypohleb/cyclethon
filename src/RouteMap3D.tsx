@@ -24,19 +24,17 @@ import {
   formatM,
   haversineMeters,
   pointAtDistanceAlongRoute,
+  polyMToRouteM,
   routeIndexAtDistance,
   withInterpolatedElevations,
 } from "./geo";
-import {
-  ElevationProfile,
-  ElevationProfilePlaceholder,
-  type WaypointMarker,
-} from "./ElevationProfile";
+import { ElevationProfile, type WaypointMarker } from "./ElevationProfile";
 import { endpointsGeoJson, routeSegmentsGeoJson } from "./routeGeoJson";
 import { BicycleLayer } from "./BicycleLayer";
-import bicycleGlbUrl from "./assets/11717_bicycle_v2_L1.glb?url";
+import bicycleGlbUrl from "./assets/bicycle.glb?url";
+import suvGlbUrl from "./assets/suv.glb?url";
+import { SuvLayer } from "./SuvLayer";
 import TrackSlider from "./TrackSlider";
-import ClipboardIcon from "./assets/clipboard.svg";
 import {
   CircleButtonDropdown,
   type CircleButtonOption,
@@ -176,10 +174,12 @@ type ItineraryEvent = {
   timestamp: string;
   seconds: number;
   label: string;
-  type: "stop" | "cycling";
+  type: "stop" | "cycling" | "driving";
   startKm?: number | null;
   endKm?: number | null;
   distanceKm?: number | null;
+  /** Repo-relative path e.g. `frames/one/day_01/s000000_t00-00-00.jpg` */
+  frame?: string | null;
 };
 
 type ItineraryDay = {
@@ -197,6 +197,45 @@ function youtubeLinkAtSeconds(url: string, seconds: number) {
   return `${url}${url.includes("?") ? "&" : "?"}t=${s}`;
 }
 
+/**
+ * Map `frames/...` paths from itinerary JSON → Vite-bundled asset URLs (files under
+ * repo `frames/`, not `public/`). Anything in `public/frames/...` is served at
+ * `${import.meta.env.BASE_URL}frames/...` and is handled in `itineraryFrameSrc`.
+ */
+const ITINERARY_FRAME_URL = (() => {
+  const modules = import.meta.glob<string>("../frames/**/*.jpg", {
+    eager: true,
+    query: "?url",
+    import: "default",
+  });
+  const byJsonPath: Record<string, string> = {};
+  for (const [path, url] of Object.entries(modules)) {
+    const jsonPath = path.replace(/\\/g, "/").replace(/^\.\.\//, "");
+    byJsonPath[jsonPath] = url;
+  }
+  return byJsonPath;
+})();
+
+/** Public/static URL for `frames/...` paths (files in `public/frames/...`). */
+function itineraryFramePublicUrl(relativeKey: string): string {
+  const key = relativeKey.replace(/^\//, "");
+  const baseRaw = import.meta.env.BASE_URL;
+  const base = baseRaw.endsWith("/") ? baseRaw : `${baseRaw}/`;
+  return `${base}${key}`;
+}
+
+function itineraryFrameSrc(
+  frame: string | null | undefined,
+): string | undefined {
+  if (frame == null || typeof frame !== "string" || !frame.trim())
+    return undefined;
+  const key = frame.trim().replace(/\\/g, "/").replace(/^\//, "");
+  const bundled = ITINERARY_FRAME_URL[key];
+  if (bundled) return bundled;
+  if (key.startsWith("frames/")) return itineraryFramePublicUrl(key);
+  return undefined;
+}
+
 function normalizeLoose(s: string) {
   return s.toLowerCase().replace(/['’]/g, "").replace(/\s+/g, " ").trim();
 }
@@ -209,21 +248,21 @@ function finalizeRoute(parsed: LoadedRoute): LoadedRoute {
 
 const toRad = (deg: number) => (deg * Math.PI) / 180;
 
-const YOUTUBE_ICON = (
+const MAP_ICON = (
   <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="24"
-    height="24"
+    width="24px"
+    height="24px"
     viewBox="0 0 24 24"
     fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className="lucide lucide-youtube"
+    xmlns="http://www.w3.org/2000/svg"
   >
-    <path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33A2.78 2.78 0 0 0 3.4 19c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.25 29 29 0 0 0-.46-5.33z" />
-    <path d="m9.75 15.02 5.75-3.27-5.75-3.27v6.54z" />
+    <path
+      d="M5.7 15C4.03377 15.6353 3 16.5205 3 17.4997C3 19.4329 7.02944 21 12 21C16.9706 21 21 19.4329 21 17.4997C21 16.5205 19.9662 15.6353 18.3 15M12 9H12.01M18 9C18 13.0637 13.5 15 12 18C10.5 15 6 13.0637 6 9C6 5.68629 8.68629 3 12 3C15.3137 3 18 5.68629 18 9ZM13 9C13 9.55228 12.5523 10 12 10C11.4477 10 11 9.55228 11 9C11 8.44772 11.4477 8 12 8C12.5523 8 13 8.44772 13 9Z"
+      stroke="#5c69f0"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   </svg>
 );
 
@@ -343,10 +382,12 @@ export function RouteMap3D() {
       if (events.length === 0) return;
       const key = normalizeLoose(bubbleLabelOrName);
       const idx = events.findIndex(
-        (e) => e.type === "stop" && normalizeLoose(e.label) === key,
+        (e) =>
+          (e.type === "stop" || e.type === "driving") &&
+          normalizeLoose(e.label) === key,
       );
       if (idx < 0) return;
-      setActiveEventType("stop");
+      setActiveEventType("all");
       setSelectedEventIdx(idx);
     },
     [itineraryDay],
@@ -367,6 +408,53 @@ export function RouteMap3D() {
     return events.map((e) => {
       if (e.type !== "stop") return null;
       return bubbleIndexByLabel.get(normalizeLoose(e.label)) ?? null;
+    });
+  }, [itineraryDay, route]);
+
+  const stopLikeRouteIndexByEvent = useMemo(() => {
+    const events = itineraryDay?.events ?? [];
+    if (!route || events.length === 0) return [];
+
+    const nearestRouteIndex = (lat: number, lon: number): number | null => {
+      const pts = route.points;
+      if (!pts.length) return null;
+      let bestIdx = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i]!;
+        const d = haversineMeters({ lat, lon }, p);
+        if (d < bestD) {
+          bestD = d;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    };
+
+    const bubbleIndexByLabel = new Map<string, number>();
+    for (const b of route.bubbles) {
+      const idx =
+        b.routePointIndex ??
+        (b.lat != null && b.lon != null
+          ? nearestRouteIndex(b.lat, b.lon)
+          : null);
+      if (idx == null) continue;
+      const key = normalizeLoose(b.label ?? b.name);
+      if (!bubbleIndexByLabel.has(key)) bubbleIndexByLabel.set(key, idx);
+    }
+
+    const resolve = (label: string): number | null => {
+      const key = normalizeLoose(label);
+      if (bubbleIndexByLabel.has(key)) return bubbleIndexByLabel.get(key)!;
+      const stripped = key.replace(/\s+back$/, "");
+      if (stripped !== key && bubbleIndexByLabel.has(stripped))
+        return bubbleIndexByLabel.get(stripped)!;
+      return null;
+    };
+
+    return events.map((e) => {
+      if (e.type !== "stop" && e.type !== "driving") return null;
+      return resolve(e.label);
     });
   }, [itineraryDay, route]);
 
@@ -430,7 +518,7 @@ export function RouteMap3D() {
 
   const selectedStopKey = useMemo(() => {
     const e = itineraryDay?.events?.[selectedEventIdx ?? -1] ?? null;
-    if (!e || e.type !== "stop") return null;
+    if (!e || (e.type !== "stop" && e.type !== "driving")) return null;
     return normalizeLoose(e.label);
   }, [itineraryDay, selectedEventIdx]);
 
@@ -447,7 +535,7 @@ export function RouteMap3D() {
   useEffect(() => {
     if (!itineraryOpen || selectedEventIdx == null) return;
     const e = itineraryDay?.events?.[selectedEventIdx] ?? null;
-    if (!e || e.type !== "stop") return;
+    if (!e || (e.type !== "stop" && e.type !== "driving")) return;
     requestAnimationFrame(() => {
       const el =
         itineraryItemByEventIdxRef.current.get(selectedEventIdx) ?? null;
@@ -490,6 +578,7 @@ export function RouteMap3D() {
         );
         setActiveRouteKind("day");
         setActiveDayIndex(d);
+        setHoverDM(null);
         url = cycle.routes[d]!;
       }
 
@@ -533,17 +622,18 @@ export function RouteMap3D() {
     if (!profileInfo) return { stopsKm, stopLabelsKm };
     for (let i = 0; i < events.length; i++) {
       const e = events[i];
-      if (e.type !== "stop") continue;
-      const routeIdx = stopRouteIndexByEvent[i] ?? null;
+      if (e.type !== "stop" && e.type !== "driving") continue;
+      const routeIdx =
+        stopRouteIndexByEvent[i] ?? stopLikeRouteIndexByEvent[i] ?? null;
       if (routeIdx == null) continue;
-      const dM = profileInfo.profile[routeIdx]?.dM;
-      if (dM == null) continue;
-      const km = dM / 1000;
+      const pm = profileInfo.profile[routeIdx]?.polyM;
+      if (pm == null) continue;
+      const km = pm / 1000;
       stopsKm.push(km);
       stopLabelsKm[km] = e.label;
     }
     return { stopsKm, stopLabelsKm };
-  }, [itineraryDay, profileInfo, stopRouteIndexByEvent]);
+  }, [itineraryDay, profileInfo, stopRouteIndexByEvent, stopLikeRouteIndexByEvent]);
 
   const hoverSelection = useMemo(() => {
     const events = itineraryDay?.events ?? [];
@@ -551,8 +641,9 @@ export function RouteMap3D() {
 
     const stops: Array<{ routeIdx: number; eventIdx: number }> = [];
     for (let i = 0; i < events.length; i++) {
-      if (events[i].type !== "stop") continue;
-      const routeIdx = stopRouteIndexByEvent[i] ?? null;
+      if (events[i].type !== "stop" && events[i].type !== "driving") continue;
+      const routeIdx =
+        stopRouteIndexByEvent[i] ?? stopLikeRouteIndexByEvent[i] ?? null;
       if (routeIdx != null) stops.push({ routeIdx, eventIdx: i });
     }
     stops.sort((a, b) => a.routeIdx - b.routeIdx);
@@ -608,7 +699,7 @@ export function RouteMap3D() {
       const hoverIdx = routeIndexAtDistance(profileInfo.profile, hoverDm);
       return nearestStopEventIdx(hoverIdx) ?? cyclingEventIdxAt(hoverIdx);
     };
-  }, [itineraryDay, route, profileInfo, stopRouteIndexByEvent, eventRanges]);
+  }, [itineraryDay, route, profileInfo, stopRouteIndexByEvent, stopLikeRouteIndexByEvent, eventRanges]);
 
   // When selecting an event, move the hover marker:
   // - stop: jump to the stop location (if we can resolve it)
@@ -622,13 +713,16 @@ export function RouteMap3D() {
     const e = itineraryDay?.events?.[selectedEventIdx] ?? null;
     if (!e) return;
 
-    if (e.type === "stop") {
-      const routeIdx = stopRouteIndexByEvent[selectedEventIdx] ?? null;
+    if (e.type === "stop" || e.type === "driving") {
+      const routeIdx =
+        stopRouteIndexByEvent[selectedEventIdx] ??
+        stopLikeRouteIndexByEvent[selectedEventIdx] ??
+        null;
       if (routeIdx == null) return;
-      const dM = profileInfo.profile[routeIdx]?.dM ?? null;
-      if (dM != null) {
+      const pm = profileInfo.profile[routeIdx]?.polyM ?? null;
+      if (pm != null) {
         selectionDrivenHoverRef.current = true;
-        setHoverDM(dM);
+        setHoverDM(pm);
       }
       return;
     }
@@ -636,10 +730,10 @@ export function RouteMap3D() {
     // cycling
     if (!selectedRange) return;
     const mid = Math.floor((selectedRange.start + selectedRange.end) / 2);
-    const dM = profileInfo.profile[mid]?.dM ?? null;
-    if (dM != null) {
+    const pm = profileInfo.profile[mid]?.polyM ?? null;
+    if (pm != null) {
       selectionDrivenHoverRef.current = true;
-      setHoverDM(dM);
+      setHoverDM(pm);
     }
   }, [
     selectedEventIdx,
@@ -648,6 +742,7 @@ export function RouteMap3D() {
     profileInfo,
     selectedRange,
     stopRouteIndexByEvent,
+    stopLikeRouteIndexByEvent,
   ]);
 
   // When hoverDM changes (user scrub / slider), select the matching event.
@@ -690,17 +785,18 @@ export function RouteMap3D() {
       !route ||
       !profileInfo ||
       hoverDM == null ||
-      profileInfo.totalDistM <= 0
+      profileInfo.totalPolyM <= 0
     )
       return null;
     return pointAtDistanceAlongRoute(
       route.points,
       hoverDM,
-      profileInfo.totalDistM,
+      profileInfo.totalPolyM,
     );
   }, [route, profileInfo, hoverDM]);
 
   const bicycleLayerRef = useRef<BicycleLayer | null>(null);
+  const suvLayerRef = useRef<SuvLayer | null>(null);
 
   const ensureBicycleLayer = useCallback(() => {
     const ml = mapRef.current?.getMap();
@@ -718,28 +814,54 @@ export function RouteMap3D() {
     }
   }, []);
 
+  const ensureSuvLayer = useCallback(() => {
+    const ml = mapRef.current?.getMap();
+    if (!ml) return;
+
+    let layer = suvLayerRef.current;
+    if (!layer) {
+      layer = new SuvLayer(suvGlbUrl);
+      suvLayerRef.current = layer;
+    }
+
+    if (!ml.getLayer(layer.id)) {
+      ml.addLayer(layer);
+    }
+  }, []);
+
   // Create the custom 3-D layer once the map is ready.
   useEffect(() => {
     ensureBicycleLayer();
+    ensureSuvLayer();
     const ml = mapRef.current?.getMap();
     return () => {
-      const layer = bicycleLayerRef.current;
-      if (ml && layer) {
+      const bike = bicycleLayerRef.current;
+      const suv = suvLayerRef.current;
+      if (ml) {
         try {
-          if (ml.getLayer(layer.id)) ml.removeLayer(layer.id);
+          if (bike && ml.getLayer(bike.id)) ml.removeLayer(bike.id);
         } catch {
-          // map may already be destroyed
+          // ignore
+        }
+        try {
+          if (suv && ml.getLayer(suv.id)) ml.removeLayer(suv.id);
+        } catch {
+          // ignore
         }
       }
       bicycleLayerRef.current = null;
+      suvLayerRef.current = null;
     };
-  }, [ensureBicycleLayer]);
+  }, [ensureBicycleLayer, ensureSuvLayer]);
 
-  // Keep the bicycle position in sync with the hover point.
+  // Keep the active 3D vehicle in sync with the hover point.
   useEffect(() => {
-    const layer = bicycleLayerRef.current;
-    if (!layer) return;
     if (hoverPoint) {
+      const isDetour = hoverPoint.pointType === "detour";
+      const bike = bicycleLayerRef.current;
+      const suv = suvLayerRef.current;
+      if (!bike || !suv) return;
+
       // Prefer terrain elevation (keeps the model above the 3D mesh),
       // fall back to route elevation if terrain isn't ready.
       const ml = mapRef.current?.getMap();
@@ -770,9 +892,16 @@ export function RouteMap3D() {
         pitch = Math.atan2(dEle, horiz);
       }
 
-      layer.setPose(hoverPoint.lon, hoverPoint.lat, alt, yaw, pitch, 0);
+      if (isDetour) {
+        suv.setPose(hoverPoint.lon, hoverPoint.lat, alt, yaw, pitch, 0);
+        bike.setPosition(null, null);
+      } else {
+        bike.setPose(hoverPoint.lon, hoverPoint.lat, alt, yaw, pitch, 0);
+        suv.setPosition(null, null);
+      }
     } else {
-      layer.setPosition(null, null);
+      bicycleLayerRef.current?.setPosition(null, null);
+      suvLayerRef.current?.setPosition(null, null);
     }
   }, [hoverPoint, route, profileInfo, hoverDM]);
 
@@ -981,7 +1110,7 @@ export function RouteMap3D() {
             title="Toggle itinerary drawer"
             disabled={!itineraryEnabled}
           >
-           Itinerary
+            Itinerary
           </button>
           <button
             type="button"
@@ -1037,7 +1166,10 @@ export function RouteMap3D() {
             mapStyle={MAP_STYLE}
             initialViewState={INITIAL_VIEW}
             style={{ width: "100%", height: "100%" }}
-            onLoad={() => ensureBicycleLayer()}
+            onLoad={() => {
+              ensureBicycleLayer();
+              ensureSuvLayer();
+            }}
             dragRotate
             pitchWithRotate
             maxPitch={85}
@@ -1181,7 +1313,7 @@ export function RouteMap3D() {
             <div className="route3d__drawerHeader">
               <div className="route3d__drawerTitle">
                 {itineraryDay
-                  ? `Day ${itineraryDay.day} itinerary`
+                  ? `Day ${itineraryDay.day} Itinerary`
                   : "Itinerary"}
               </div>
               <div className="route3d__drawerControls">
@@ -1211,78 +1343,109 @@ export function RouteMap3D() {
                 <ul className="route3d__drawerList">
                   {itineraryEvents.map(({ e, originalIndex }) => {
                     const url = route?.youtube ?? itineraryDay?.youtube ?? null;
-                    const href = url
+                    const youtubeHref = url
                       ? youtubeLinkAtSeconds(url, e.seconds)
                       : null;
                     const isSelected = selectedEventIdx === originalIndex;
+                    const frameSrc = itineraryFrameSrc(e.frame);
                     return (
                       <li
                         key={`${e.timestamp}-${originalIndex}`}
-                        className="route3d__drawerItem"
+                        className={`route3d__drawerItem${isSelected ? " route3d__drawerItem--selected" : ""}`}
                         ref={setItineraryItemRef(originalIndex)}
                       >
-                        {href ? (
-                          e.type === "cycling" ? (
-                            <div
-                              className={`route3d__drawerLinkCycling${isSelected ? " route3d__drawerLink--selected" : ""}`}
-                              onClick={() => setSelectedEventIdx(originalIndex)}
-                              title="Highlight cycling segment"
-                              role="button"
-                              tabIndex={0}
-                              onKeyDown={(ev) => {
-                                if (ev.key === "Enter" || ev.key === " ")
-                                  setSelectedEventIdx(originalIndex);
-                              }}
-                            >
-                              <span className="route3d__drawerTime">
-                                {e.timestamp}
-                              </span>
-                              <span>--- Cycling {e.distanceKm}km ---</span>
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`Open at ${e.timestamp}`}
+                        {frameSrc && youtubeHref ? (
+                          <a
+                            href={youtubeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <img
+                              className="route3d__drawerThumb"
+                              src={frameSrc}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          </a>
+                        ) : frameSrc ? (
+                          <img
+                            className="route3d__drawerThumb"
+                            src={frameSrc}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        ) : null}
+                        <div className="route3d__drawerItemMain">
+                          {youtubeHref ? (
+                            e.type === "cycling" ? (
+                              <div
+                                className={`route3d__drawerLinkCycling`}
+                                onClick={() =>
+                                  setSelectedEventIdx(originalIndex)
+                                }
+                                title="Highlight cycling segment"
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(ev) => {
+                                  if (ev.key === "Enter" || ev.key === " ")
+                                    setSelectedEventIdx(originalIndex);
+                                }}
                               >
-                                {YOUTUBE_ICON}
-                              </a>
-                            </div>
+                                <span className="route3d__drawerTime">
+                                  {e.timestamp}
+                                </span>
+                                <span>--- Cycling {e.distanceKm}km ---</span>
+                                <a
+                                  href={""}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Open at map location otherwise lat, lon`}
+                                >
+                                  {MAP_ICON}
+                                </a>
+                              </div>
+                            ) : (
+                              <div
+                                className={`route3d__drawerLink`}
+                                title={`Open at ${e.timestamp}`}
+                                onClick={() =>
+                                  setSelectedEventIdx(originalIndex)
+                                }
+                              >
+                                <span className="route3d__drawerTime">
+                                  {e.timestamp}
+                                </span>
+                                <span className="route3d__drawerLabel">
+                                  {e.label}
+                                </span>
+                                <a
+                                  href={""}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                  }}
+                                  title={`Open at map location otherwise lat, lon`}
+                                >
+                                  {MAP_ICON}
+                                </a>
+                              </div>
+                            )
                           ) : (
-                            <div
-                              className={`route3d__drawerLink${isSelected ? " route3d__drawerLink--selected" : ""}`}
-                              title={`Open at ${e.timestamp}`}
-                              onClick={() => setSelectedEventIdx(originalIndex)}
-                            >
+                            <div className="route3d__drawerLink route3d__drawerLink--disabled">
                               <span className="route3d__drawerTime">
                                 {e.timestamp}
                               </span>
                               <span className="route3d__drawerLabel">
                                 {e.label}
                               </span>
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                }}
-                              >
-                                {YOUTUBE_ICON}
-                              </a>
                             </div>
-                          )
-                        ) : (
-                          <div className="route3d__drawerLink route3d__drawerLink--disabled">
-                            <span className="route3d__drawerTime">
-                              {e.timestamp}
-                            </span>
-                            <span className="route3d__drawerLabel">
-                              {e.label}
-                            </span>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </li>
                     );
                   })}
@@ -1298,7 +1461,7 @@ export function RouteMap3D() {
         >
           <div className="route3d__profileHeader">
             {profileInfo
-              ? `${formatKm(profileInfo.totalDistM)} | ${formatM(profileInfo.minEle)} - ${formatM(profileInfo.maxEle)}`
+              ? `${formatKm(profileInfo.totalDistM)}${profileInfo.totalPolyM > profileInfo.totalDistM + 100 ? ` (${formatKm(profileInfo.totalPolyM)} incl. detour)` : ""} | ${formatM(profileInfo.minEle)} - ${formatM(profileInfo.maxEle)}`
               : "Load a route to see stats"}
             <svg fill="#000000" width="24px" height="24px" viewBox="0 0 24 24">
               <rect
@@ -1316,19 +1479,24 @@ export function RouteMap3D() {
               minEle={profileInfo.minEle}
               maxEle={profileInfo.maxEle}
               totalDistM={profileInfo.totalDistM}
-              hoverDM={hoverDM}
+              hoverDM={hoverDM != null ? polyMToRouteM(profileInfo.profile, hoverDM) : null}
               waypointMarkers={waypointMarkers}
             />
           ) : null}
         </div>
 
         <div className="route3d__slider">
-          {profileInfo && profileInfo.totalDistM > 0 && (
+          {profileInfo && profileInfo.totalPolyM > 0 && (
             <div className="route3d__profileSliderRow">
               <TrackSlider
                 min={0}
-                max={profileInfo.totalDistM / 1000}
+                max={profileInfo.totalPolyM / 1000}
                 value={(hoverDM ?? 0) / 1000}
+                displayValue={
+                  hoverDM != null
+                    ? polyMToRouteM(profileInfo.profile, hoverDM) / 1000
+                    : 0
+                }
                 onChange={(km) => setHoverDM(km * 1000)}
                 stops={itineraryStops.stopsKm}
                 stopLabels={itineraryStops.stopLabelsKm}

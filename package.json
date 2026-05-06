@@ -8,8 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "gpx:tojson": "node ./gpx_to_json.js",
-    "merge:day": "node ./mergeDay.js"
+    "gpx:tojson": "node ./scripts/gpx_to_json.js",
+    "merge:day": "node ./scripts/mergeDay.js"
   },
   "dependencies": {
     "@types/three": "^0.184.0",

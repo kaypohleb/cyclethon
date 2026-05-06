@@ -1,12 +1,21 @@
 import type { RoutePoint } from "./parsers";
 
-export type ProfilePoint = { dM: number; eleM: number };
+export type ProfilePoint = {
+  /** Route distance in meters, excluding detour segments. */
+  dM: number;
+  /** Full polyline distance in meters, including detour segments. */
+  polyM: number;
+  eleM: number;
+};
 
 export type ProfileInfo = {
   profile: ProfilePoint[];
   minEle: number;
   maxEle: number;
+  /** Route-only distance (excludes detour). */
   totalDistM: number;
+  /** Full polyline distance (includes detour). */
+  totalPolyM: number;
 };
 
 export function clamp01(x: number) {
@@ -47,21 +56,30 @@ export function boundsFor(points: RoutePoint[]) {
 export function computeProfile(points: RoutePoint[]): ProfileInfo {
   let minEle = Infinity;
   let maxEle = -Infinity;
-  let dist = 0;
+  let routeDist = 0;
+  let polyDist = 0;
   const profile: ProfilePoint[] = [];
 
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     const ele = p.ele ?? 0;
-    if (i > 0) dist += haversineMeters(points[i - 1], p);
-    minEle = Math.min(minEle, ele);
-    maxEle = Math.max(maxEle, ele);
-    profile.push({ dM: dist, eleM: ele });
+    const isDetour = p.pointType === "detour";
+    const prevDetour = i > 0 && points[i - 1].pointType === "detour";
+    if (i > 0) {
+      const seg = haversineMeters(points[i - 1], p);
+      polyDist += seg;
+      if (!isDetour && !prevDetour) routeDist += seg;
+    }
+    if (!isDetour) {
+      minEle = Math.min(minEle, ele);
+      maxEle = Math.max(maxEle, ele);
+    }
+    profile.push({ dM: routeDist, polyM: polyDist, eleM: ele });
   }
 
   if (!Number.isFinite(minEle)) minEle = 0;
   if (!Number.isFinite(maxEle)) maxEle = 0;
-  return { profile, minEle, maxEle, totalDistM: dist };
+  return { profile, minEle, maxEle, totalDistM: routeDist, totalPolyM: polyDist };
 }
 
 /** Fill null elevations by linear interpolation; if none exist, use distance-along-route as a pseudo elevation for coloring. */
@@ -167,10 +185,15 @@ export function buildLineColorByElevationExpression(minEle: number, maxEle: numb
   return exp;
 }
 
-/** Line color: black for `pointType === "drive"`, else elevation ramp on `ele`. */
+/** Line color: black for drive, muted gray for detour, else elevation ramp. */
 export function buildRouteLineColorExpression(minEle: number, maxEle: number): unknown[] {
   const elev = buildLineColorByElevationExpression(minEle, maxEle);
-  return ["case", ["==", ["get", "pointType"], "drive"], ["rgb", 0, 0, 0], elev];
+  return [
+    "case",
+    ["==", ["get", "pointType"], "drive"], ["rgb", 0, 0, 0],
+    ["==", ["get", "pointType"], "detour"], ["rgb", 140, 140, 160],
+    elev,
+  ];
 }
 
 export function formatKm(meters: number) {
@@ -178,24 +201,30 @@ export function formatKm(meters: number) {
 }
 
 /**
- * Binary-search the profile array (sorted by dM) and return the index of the
- * RoutePoint whose cumulative distance is closest to `dM`.
+ * Binary-search the profile array on `polyM` (full polyline distance including
+ * detour) and return the index of the closest RoutePoint.
  * The profile index corresponds 1:1 with route.points index.
  */
-export function routeIndexAtDistance(profile: ProfilePoint[], dM: number): number {
+export function routeIndexAtDistance(profile: ProfilePoint[], polyM: number): number {
   const n = profile.length;
   if (n === 0) return 0;
   let lo = 0;
   let hi = n - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (profile[mid].dM < dM) lo = mid + 1;
+    if (profile[mid].polyM < polyM) lo = mid + 1;
     else hi = mid;
   }
-  if (lo > 0 && Math.abs(profile[lo - 1].dM - dM) < Math.abs(profile[lo].dM - dM)) {
+  if (lo > 0 && Math.abs(profile[lo - 1].polyM - polyM) < Math.abs(profile[lo].polyM - polyM)) {
     return lo - 1;
   }
   return lo;
+}
+
+/** Convert a polyline distance (polyM) to route-only distance (dM). */
+export function polyMToRouteM(profile: ProfilePoint[], polyM: number): number {
+  const idx = routeIndexAtDistance(profile, polyM);
+  return profile[idx]?.dM ?? 0;
 }
 
 export function formatM(meters: number) {
@@ -262,13 +291,17 @@ export function pointAtDistanceAlongRoute(
     const a = points[i];
     const b = points[i + 1];
     const segLen = haversineMeters(a, b);
-    const atEnd = i === points.length - 2;
-    if (d <= cum + segLen || atEnd) {
+    const nextCum = cum + segLen;
+    if (d <= nextCum) {
       const t = segLen < 1e-9 ? 0 : clamp01((d - cum) / segLen);
       const eleA = a.ele ?? 0;
       const eleB = b.ele ?? 0;
       const pointType =
-        a.pointType === "drive" || b.pointType === "drive" ? "drive" : "main";
+        a.pointType === "drive" || b.pointType === "drive"
+          ? "drive"
+          : a.pointType === "detour" || b.pointType === "detour"
+            ? "detour"
+            : "main";
       return {
         lat: lerp(a.lat, b.lat, t),
         lon: lerp(a.lon, b.lon, t),
@@ -277,7 +310,15 @@ export function pointAtDistanceAlongRoute(
         pointType,
       };
     }
-    cum += segLen;
+    cum = nextCum;
   }
-  return points[points.length - 1] ?? null;
+  const end = points[points.length - 1];
+  if (!end) return null;
+  return {
+    lat: end.lat,
+    lon: end.lon,
+    ele: end.ele ?? 0,
+    time: null,
+    pointType: end.pointType,
+  };
 }

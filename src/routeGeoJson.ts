@@ -26,9 +26,11 @@ export function routeSegmentsGeoJson(points: RoutePoint[]): GeoJsonLine {
     const b = points[i + 1];
     const ele = ((a.ele ?? 0) + (b.ele ?? 0)) / 2;
     const pointType =
-      a.pointType === "drive" || b.pointType === "drive"
-        ? "drive"
-        : (a.pointType ?? b.pointType ?? "main");
+      a.pointType === "detour" || b.pointType === "detour"
+        ? "detour"
+        : a.pointType === "drive" || b.pointType === "drive"
+          ? "drive"
+          : (a.pointType ?? b.pointType ?? "main");
     features.push({
       type: "Feature",
       properties: { ele, pointType },

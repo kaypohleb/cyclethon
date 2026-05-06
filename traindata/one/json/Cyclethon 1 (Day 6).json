@@ -1,6 +1,6 @@
 {
   "source": {
-    "file": "Cyclethon (Day 6).gpx"
+    "file": "Cyclethon 1 (Day 6).gpx"
   },
   "name": "Cyclethon (Day 6)",
   "people": [],
@@ -18576,6 +18576,9 @@
       "sym": "picnic",
       "desc": null,
       "cmt": null,
+      "timestamp": "07:44:30",
+      "seconds": 27870,
+      "label": "萩野ハマナス公園",
       "routePointIndex": 1787
     },
     {

@@ -10,13 +10,17 @@ type TrackSliderProps = {
   min?: number;
   max?: number;
   value?: number;
+  /** Optional value to display (e.g. route-only km) while `value` controls position. */
+  displayValue?: number;
+  /** Optional formatter for the displayed value. */
+  formatDisplayValue?: (v: number) => string;
   onChange?: (v: number) => void;
   stops: number[];
   stopLabels: Record<number, string>;
   snapThreshold?: number; // value-units
   velocityThreshold?: number; // px/ms
   defaultValue?: number;
-  zoom?: number;  // Higher zoom = more pixels per value-unit,
+  zoom?: number; // Higher zoom = more pixels per value-unit,
   onZoomChange?: (z: number) => void;
   zoomMin?: number;
   zoomMax?: number;
@@ -29,6 +33,8 @@ export default function TrackSlider({
   min = 0,
   max = 100,
   value,
+  displayValue,
+  formatDisplayValue,
   onChange,
   stops,
   stopLabels,
@@ -36,11 +42,11 @@ export default function TrackSlider({
   velocityThreshold = 0.5,
   defaultValue,
   zoom = 1,
-  onZoomChange,
+  // onZoomChange,
   zoomMin = 1,
   zoomMax = 10,
-  zoomStep = 0.1,
-  showZoomControls = true,
+  // zoomStep = 0.1,
+  // showZoomControls = true,
   unit = "",
 }: TrackSliderProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -50,7 +56,10 @@ export default function TrackSlider({
     (v: number) => Math.min(max, Math.max(min, v)),
     [max, min],
   );
-  const clampZoom = useCallback((z: number) => Math.min(zoomMax, Math.max(zoomMin, z)), [zoomMax, zoomMin]);
+  const clampZoom = useCallback(
+    (z: number) => Math.min(zoomMax, Math.max(zoomMin, z)),
+    [zoomMax, zoomMin],
+  );
 
   const sortedStops = useMemo(() => {
     const dedup = Array.from(new Set(stops.map((s) => clampValue(s))));
@@ -63,20 +72,24 @@ export default function TrackSlider({
   );
   const isControlled = value !== undefined;
   const currentValue = isControlled ? clampValue(value) : internalValue;
+  const shownValue = displayValue ?? currentValue;
+  const shownValueText = formatDisplayValue
+    ? formatDisplayValue(shownValue)
+    : `${shownValue.toFixed(2)} ${unit}`.trim();
 
   const [containerWidth, setContainerWidth] = useState(0);
 
-  const [internalZoom, setInternalZoom] = useState(() =>
-    clampZoom(zoom ?? 1),
-  );
+  //change to useState if zooming
+  const internalZoom = useMemo(() => clampZoom(zoom ?? 1), [zoom, clampZoom]);
+
   const isZoomControlled = zoom !== undefined;
   const currentZoom = isZoomControlled ? clampZoom(zoom) : internalZoom;
 
-  const setZoom = (nextZoom: number) => {
-    const z = clampZoom(nextZoom);
-    if (!isZoomControlled) setInternalZoom(z);
-    onZoomChange?.(z);
-  };
+  // const setZoom = (nextZoom: number) => {
+  //   const z = clampZoom(nextZoom);
+  //   if (!isZoomControlled) setInternalZoom(z);
+  //   onZoomChange?.(z);
+  // };
 
   // Track length (px). This is the "scrollable" visual track beneath the fixed center indicator.
   const pxPerUnit = 8 * currentZoom; // tuned for touch feel; keeps DOM light (no per-unit ticks)
@@ -135,20 +148,23 @@ export default function TrackSlider({
     [clampOffsetPx, valueToOffsetPx, isControlled, onChange, clampValue],
   );
 
-  const findClosestStop = useCallback((v: number) => {
-    if (sortedStops.length === 0) return null;
-    let best = sortedStops[0];
-    let bestDist = Math.abs(v - best);
-    for (let i = 1; i < sortedStops.length; i++) {
-      const s = sortedStops[i]!;
-      const d = Math.abs(v - s);
-      if (d < bestDist) {
-        best = s;
-        bestDist = d;
+  const findClosestStop = useCallback(
+    (v: number) => {
+      if (sortedStops.length === 0) return null;
+      let best = sortedStops[0];
+      let bestDist = Math.abs(v - best);
+      for (let i = 1; i < sortedStops.length; i++) {
+        const s = sortedStops[i]!;
+        const d = Math.abs(v - s);
+        if (d < bestDist) {
+          best = s;
+          bestDist = d;
+        }
       }
-    }
-    return { stop: best, dist: bestDist };
-  }, [sortedStops]);
+      return { stop: best, dist: bestDist };
+    },
+    [sortedStops],
+  );
 
   const applyMagnet = (v: number, velocityAbs: number) => {
     const closest = findClosestStop(v);
@@ -382,37 +398,19 @@ export default function TrackSlider({
     return stopLabels[closest.stop] ?? String(closest.stop);
   }, [findClosestStop, currentValue, snapThreshold, stopLabels]);
 
+  // const increaseZoom = () => {
+  //   setZoom(currentZoom - zoomStep);
+  // }
+
+  // const decreaseZoom = () => {
+  //   setZoom(currentZoom + zoomStep);
+  // }
+
   return (
     <div className="track-slider">
-      <div className="track-slider__value">{currentValue.toFixed(2)} {unit}</div>
-      {/* {showZoomControls ? (
-          <div className="absolute left-0 top-full z-30 flex items-center gap-1">
-            <button
-              type="button"
-              className="h-7 w-7 rounded bg-white/95 text-sm font-semibold text-blue shadow-sm ring-1 ring-blue/20 disabled:opacity-40"
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoom(currentZoom - zoomStep);
-              }}
-              disabled={currentZoom <= zoomMin + 1e-9}
-              aria-label="Zoom out"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="h-7 w-7 rounded bg-white/95 text-sm font-semibold text-blue shadow-sm ring-1 ring-blue/20 disabled:opacity-40"
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoom(currentZoom + zoomStep);
-              }}
-              disabled={currentZoom >= zoomMax - 1e-9}
-              aria-label="Zoom in"
-            >
-              +
-            </button>
-          </div>
-        ) : null} */}
+      <div className="track-slider__value">
+        {shownValueText}
+      </div>
       <div
         ref={containerRef}
         onPointerDown={onPointerDown}
