@@ -31,6 +31,7 @@ import {
 import { ElevationProfile, type WaypointMarker } from "./ElevationProfile";
 import { endpointsGeoJson, routeSegmentsGeoJson } from "./routeGeoJson";
 import { BicycleLayer } from "./BicycleLayer";
+import { highZoomSizeScale } from "./vehicleLayerScale";
 import bicycleGlbUrl from "./assets/bicycle.glb?url";
 import suvGlbUrl from "./assets/suv.glb?url";
 import { SuvLayer } from "./SuvLayer";
@@ -39,6 +40,7 @@ import {
   CircleButtonDropdown,
   type CircleButtonOption,
 } from "./CircleButtonDropdown";
+import { useSpring, animated as a } from "@react-spring/web";
 
 // MapLibre: OSM + hillshade + native 3D terrain (route GeoJSON lines drape on this mesh).
 // See https://maplibre.org/maplibre-gl-js/docs/examples/3d-terrain/
@@ -55,10 +57,6 @@ const MAP_STYLE: maplibregl.StyleSpecification = {
       tileSize: 256,
       attribution: "&copy; OpenStreetMap Contributors",
       maxzoom: 19,
-    },
-    terrainSource: {
-      type: "raster-dem",
-      url: MAPTERNHORN_DEM,
     },
     hillshadeSource: {
       type: "raster-dem",
@@ -197,6 +195,206 @@ function youtubeLinkAtSeconds(url: string, seconds: number) {
   return `${url}${url.includes("?") ? "&" : "?"}t=${s}`;
 }
 
+function formatHms(totalSeconds: number) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  return `${hh}:${pad2(mm)}:${pad2(ss)}`;
+}
+
+type ItineraryTimeAnchor = {
+  seconds: number;
+  polyM: number;
+  label: string;
+};
+
+type TimeWarp = {
+  startSeconds: number;
+  endSeconds: number;
+  totalWarp: number;
+  warpAtSeconds: (seconds: number) => number;
+  secondsAtWarp: (warp: number) => number;
+};
+
+/** Tunable compression curve for anchor intervals (real seconds → slider units). */
+type TimeWarpOpts = {
+  /** Minimum interval length used when anchors are very close (seconds). */
+  minIntervalSeconds?: number;
+  /** No compression at or below this duration (default 1h). */
+  compressStartSeconds?: number;
+  /** Full compression reached at this duration (default 2h). */
+  compressFullSeconds?: number;
+  /**
+   * Slider rate for time beyond `compressStartSeconds` once fully compressed.
+   * 0.2 means each extra real second counts as 0.2 slider-seconds.
+   */
+  maxCompressRate?: number;
+};
+
+const DEFAULT_TIME_WARP_OPTS: Required<TimeWarpOpts> = {
+  minIntervalSeconds: 20,
+  compressStartSeconds: 3600,
+  compressFullSeconds: 14400,
+  maxCompressRate: 0.7,
+};
+
+/**
+ * Map a real interval length (seconds) to slider length (warp units).
+ *
+ * - Δt ≤ 1h: linear (1:1)
+ * - 1h → 2h: compression ramps in on the portion above 1h
+ * - Δt ≥ 2h: portion above 1h uses `maxCompressRate` (max compression)
+ */
+function warpIntervalSeconds(dtSeconds: number, opts?: TimeWarpOpts): number {
+  const o = { ...DEFAULT_TIME_WARP_OPTS, ...opts };
+  const dt = Math.max(o.minIntervalSeconds, dtSeconds);
+  const {
+    compressStartSeconds: H1,
+    compressFullSeconds: H2,
+    maxCompressRate: rMax,
+  } = o;
+
+  if (dt <= H1) return dt;
+
+  const excess = dt - H1;
+  const rampSpan = Math.max(1, H2 - H1);
+
+  // Integrated ramp: rate goes 1 → rMax linearly over [H1, H2].
+  const rampWarp = (ex: number) =>
+    H1 + ex + ((rMax - 1) * ex * ex) / (2 * rampSpan);
+
+  if (dt < H2) return rampWarp(excess);
+
+  const wAtFull = rampWarp(rampSpan);
+  return wAtFull + (dt - H2) * rMax;
+}
+
+/** Inverse of `warpIntervalSeconds` for offset within one anchor segment. */
+function secondsOffsetAtWarp(
+  warpOffset: number,
+  maxDtSeconds: number,
+  opts?: TimeWarpOpts,
+): number {
+  const o = { ...DEFAULT_TIME_WARP_OPTS, ...opts };
+  const maxDt = Math.max(o.minIntervalSeconds, maxDtSeconds);
+  const maxW = warpIntervalSeconds(maxDt, o);
+  const target = Math.max(0, Math.min(warpOffset, maxW));
+
+  if (target <= 0) return 0;
+  if (target >= maxW) return maxDt;
+
+  let lo = 0;
+  let hi = maxDt;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    const w = warpIntervalSeconds(mid, o);
+    if (w < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+function buildTimeWarp(
+  anchors: ItineraryTimeAnchor[],
+  opts?: TimeWarpOpts,
+): TimeWarp | null {
+  if (anchors.length < 2) return null;
+  const o = { ...DEFAULT_TIME_WARP_OPTS, ...opts };
+
+  const pts = [...anchors].sort((a, b) => a.seconds - b.seconds);
+  const startSeconds = pts[0]!.seconds;
+  const endSeconds = pts[pts.length - 1]!.seconds;
+  if (!(endSeconds > startSeconds)) return null;
+
+  const t0: number[] = [];
+  const t1: number[] = [];
+  const w0: number[] = [];
+  const w1: number[] = [];
+
+  let cum = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]!;
+    const b = pts[i + 1]!;
+    const dtRaw = b.seconds - a.seconds;
+    const dt = Math.max(o.minIntervalSeconds, dtRaw);
+    const dw = warpIntervalSeconds(dt, o);
+    t0.push(a.seconds);
+    t1.push(b.seconds);
+    w0.push(cum);
+    cum += dw;
+    w1.push(cum);
+  }
+
+  const totalWarp = cum;
+  if (!(totalWarp > 0)) return null;
+
+  const warpAtSeconds = (seconds: number) => {
+    const s = Math.max(startSeconds, Math.min(seconds, endSeconds));
+    let i = 0;
+    while (i < t1.length - 1 && t1[i]! < s) i++;
+    const aT = t0[i]!;
+    const bT = t1[i]!;
+    const aW = w0[i]!;
+    if (bT === aT) return aW;
+    const offset = s - aT;
+    return aW + warpIntervalSeconds(offset, o);
+  };
+
+  const secondsAtWarp = (warp: number) => {
+    const w = Math.max(0, Math.min(warp, totalWarp));
+    let i = 0;
+    while (i < w1.length - 1 && w1[i]! < w) i++;
+    const aT = t0[i]!;
+    const bT = t1[i]!;
+    const aW = w0[i]!;
+    const segDt = bT - aT;
+    if (segDt <= 0) return aT;
+    const offset = secondsOffsetAtWarp(w - aW, segDt, o);
+    return aT + offset;
+  };
+
+  return { startSeconds, endSeconds, totalWarp, warpAtSeconds, secondsAtWarp };
+}
+
+function interpolateAnchors(
+  anchors: ItineraryTimeAnchor[],
+  t: number,
+  pick: "polyM" | "seconds",
+  by: "seconds" | "polyM",
+): number {
+  if (anchors.length === 0) return 0;
+  const sorted =
+    by === "seconds" ? anchors : [...anchors].sort((a, b) => a.polyM - b.polyM);
+
+  const key = (a: ItineraryTimeAnchor) =>
+    by === "seconds" ? a.seconds : a.polyM;
+  const val = (a: ItineraryTimeAnchor) =>
+    pick === "polyM" ? a.polyM : a.seconds;
+
+  const lo = key(sorted[0]!);
+  const hi = key(sorted[sorted.length - 1]!);
+  const clamped = Math.max(lo, Math.min(t, hi));
+
+  let a0 = sorted[0]!;
+  let a1 = sorted[sorted.length - 1]!;
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i]!;
+    if (key(a) <= clamped) a0 = a;
+    if (key(a) >= clamped) {
+      a1 = a;
+      break;
+    }
+  }
+
+  const k0 = key(a0);
+  const k1 = key(a1);
+  if (k0 === k1) return val(a0);
+  const u = (clamped - k0) / Math.max(1e-9, k1 - k0);
+  return val(a0) + (val(a1) - val(a0)) * u;
+}
+
 /**
  * Map `frames/...` paths from itinerary JSON → Vite-bundled asset URLs (files under
  * repo `frames/`, not `public/`). Anything in `public/frames/...` is served at
@@ -286,9 +484,10 @@ const BubbleMarker = React.memo(function BubbleMarker({
   const timeStr = timestamp
     ? timestamp.replace(/^0/, "").replace(/:00$/, "")
     : null;
+  
   return (
     <Marker longitude={lon} latitude={lat} anchor="bottom">
-      <div
+      <a.div
         className={`route3d__bubble${isSelected ? " route3d__bubble--selected" : ""}`}
         title={displayName}
         onClick={() => onSelect(displayName)}
@@ -299,7 +498,7 @@ const BubbleMarker = React.memo(function BubbleMarker({
             <span className="route3d__bubbleTime">{timeStr}</span>
           ) : null}
         </span>
-      </div>
+      </a.div>
     </Marker>
   );
 });
@@ -311,6 +510,8 @@ export function RouteMap3D() {
   /** True after fitBounds until the next MapLibre `idle` (tiles + camera settled). */
   const [mapSettling, setMapSettling] = useState(false);
   const [hoverDM, setHoverDM] = useState<number | null>(null);
+  /** Scrub position on the day timeline (seconds). Used when time-based slider is active. */
+  const [hoverSeconds, setHoverSeconds] = useState(0);
   const [activeCyclethon, setActiveCyclethon] = useState<number | null>(0);
   const [activeRouteKind, setActiveRouteKind] = useState<"all" | "day">("day");
   const [activeDayIndex, setActiveDayIndex] = useState<number>(0); // 0-based day index
@@ -321,6 +522,17 @@ export function RouteMap3D() {
   const [activeEventType, setActiveEventType] = useState<"all" | "stop">("all");
   const [selectedEventIdx, setSelectedEventIdx] = useState<number | null>(null);
 
+  const elevationProps = useSpring({
+    opacity: activeRouteKind === "all" ? 0 : 1,
+    // Fit content, but never exceed viewport padding (12px left + 12px right).
+    maxWidth: "calc(100vw - 24px)",
+    width: elevationProfileOpen ? "fit-content" : "200px",
+    bodyHeight: elevationProfileOpen ? 150 : 0,
+    bodyOpacity: elevationProfileOpen ? 1 : 0,
+    bodyY: elevationProfileOpen ? 0 : 4,
+    config: { tension: 320, friction: 28 },
+  });
+
   // When true, the next hoverDM change was driven by event selection (not user scrub).
   // Prevents the hover→selection effect from firing back and re-moving the marker.
   const selectionDrivenHoverRef = useRef(false);
@@ -328,6 +540,62 @@ export function RouteMap3D() {
   // Prevents the selection→hover effect from snapping the hover position away
   // from the slider-controlled value.
   const hoverDrivenSelectionRef = useRef(false);
+  const selectedEventIdxRef = useRef(selectedEventIdx);
+  selectedEventIdxRef.current = selectedEventIdx;
+
+  /** True while the track slider is dragged or inertial-scrolling. */
+  const sliderScrubbingRef = useRef(false);
+  const pendingHoverDmRef = useRef<number | null>(null);
+  const hoverDmRafRef = useRef<number | null>(null);
+  const pendingSelectionDmRef = useRef<number | null>(null);
+  const selectionSyncRafRef = useRef<number | null>(null);
+  const pendingDayResetRef = useRef(false);
+  const hoverSelectionRef = useRef<
+    ((hoverDm: number) => number | null) | null
+  >(null);
+
+  const scheduleHoverDm = useCallback((dm: number, markSelectionDriven = false) => {
+    if (markSelectionDriven) selectionDrivenHoverRef.current = true;
+    pendingHoverDmRef.current = dm;
+    if (hoverDmRafRef.current != null) return;
+    hoverDmRafRef.current = requestAnimationFrame(() => {
+      hoverDmRafRef.current = null;
+      const next = pendingHoverDmRef.current;
+      if (next == null) return;
+      setHoverDM(next);
+    });
+  }, []);
+
+  const scheduleSelectionFromHover = useCallback((dm: number) => {
+    pendingSelectionDmRef.current = dm;
+    if (selectionSyncRafRef.current != null) return;
+    selectionSyncRafRef.current = requestAnimationFrame(() => {
+      selectionSyncRafRef.current = null;
+      if (selectionDrivenHoverRef.current) {
+        selectionDrivenHoverRef.current = false;
+        return;
+      }
+      const nextDm = pendingSelectionDmRef.current;
+      const pick = hoverSelectionRef.current;
+      if (nextDm == null || !pick) return;
+      const bestIdx = pick(nextDm);
+      if (bestIdx !== selectedEventIdxRef.current) {
+        hoverDrivenSelectionRef.current = true;
+        setSelectedEventIdx(bestIdx);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hoverDmRafRef.current != null) {
+        cancelAnimationFrame(hoverDmRafRef.current);
+      }
+      if (selectionSyncRafRef.current != null) {
+        cancelAnimationFrame(selectionSyncRafRef.current);
+      }
+    };
+  }, []);
 
   const cyclethon = useMemo(
     () => CYCLETHONS[activeCyclethon ?? 0] ?? null,
@@ -633,7 +901,97 @@ export function RouteMap3D() {
       stopLabelsKm[km] = e.label;
     }
     return { stopsKm, stopLabelsKm };
-  }, [itineraryDay, profileInfo, stopRouteIndexByEvent, stopLikeRouteIndexByEvent]);
+  }, [
+    itineraryDay,
+    profileInfo,
+    stopRouteIndexByEvent,
+    stopLikeRouteIndexByEvent,
+  ]);
+
+  const itineraryTimeAnchors = useMemo((): ItineraryTimeAnchor[] => {
+    const events = itineraryDay?.events ?? [];
+    if (!profileInfo || events.length === 0) return [];
+
+    const anchors: ItineraryTimeAnchor[] = [];
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!;
+      if (!Number.isFinite(e.seconds)) continue;
+
+      let polyM: number | null = null;
+      if (e.type === "stop" || e.type === "driving") {
+        const routeIdx =
+          stopRouteIndexByEvent[i] ?? stopLikeRouteIndexByEvent[i] ?? null;
+        if (routeIdx != null) {
+          polyM = profileInfo.profile[routeIdx]?.polyM ?? null;
+        }
+      } else if (e.type === "cycling") {
+        const r = eventRanges[i];
+        const startIdx = r?.startIndex;
+        if (startIdx != null) {
+          polyM = profileInfo.profile[startIdx]?.polyM ?? null;
+        }
+      }
+      if (polyM == null) continue;
+      anchors.push({ seconds: e.seconds, polyM, label: e.label });
+    }
+
+    anchors.sort((a, b) => a.seconds - b.seconds);
+    const dedup: ItineraryTimeAnchor[] = [];
+    for (const a of anchors) {
+      const last = dedup[dedup.length - 1];
+      if (last && last.seconds === a.seconds) continue;
+      dedup.push(a);
+    }
+    return dedup;
+  }, [
+    itineraryDay,
+    profileInfo,
+    stopRouteIndexByEvent,
+    stopLikeRouteIndexByEvent,
+    eventRanges,
+  ]);
+
+  const timeSliderEnabled =
+    itineraryEnabled && itineraryTimeAnchors.length >= 2;
+
+  const timeWarp = useMemo(() => {
+    if (!timeSliderEnabled) return null;
+    return buildTimeWarp(itineraryTimeAnchors, {
+      minIntervalSeconds: 20,
+      compressStartSeconds: 3600, // 1h: compression starts
+      compressFullSeconds: 7200, // 2h: max compression
+      maxCompressRate: 0.2, // tune strength above 1h once fully compressed
+    });
+  }, [timeSliderEnabled, itineraryTimeAnchors]);
+
+  const polyMAtSeconds = useCallback(
+    (seconds: number) =>
+      interpolateAnchors(itineraryTimeAnchors, seconds, "polyM", "seconds"),
+    [itineraryTimeAnchors],
+  );
+
+  const secondsAtPolyM = useCallback(
+    (polyM: number) =>
+      interpolateAnchors(itineraryTimeAnchors, polyM, "seconds", "polyM"),
+    [itineraryTimeAnchors],
+  );
+
+  const warpedStops = useMemo(() => {
+    if (!timeWarp)
+      return { stops: [] as number[], labels: {} as Record<number, string> };
+    const stops: number[] = [];
+    const labels: Record<number, string> = {};
+    for (const a of itineraryTimeAnchors) {
+      const w = timeWarp.warpAtSeconds(a.seconds);
+      stops.push(w);
+      labels[w] = a.label;
+    }
+    return { stops, labels };
+  }, [itineraryTimeAnchors, timeWarp]);
+
+  useEffect(() => {
+    pendingDayResetRef.current = true;
+  }, [activeCyclethon, activeDayIndex]);
 
   const hoverSelection = useMemo(() => {
     const events = itineraryDay?.events ?? [];
@@ -699,7 +1057,35 @@ export function RouteMap3D() {
       const hoverIdx = routeIndexAtDistance(profileInfo.profile, hoverDm);
       return nearestStopEventIdx(hoverIdx) ?? cyclingEventIdxAt(hoverIdx);
     };
-  }, [itineraryDay, route, profileInfo, stopRouteIndexByEvent, stopLikeRouteIndexByEvent, eventRanges]);
+  }, [
+    itineraryDay,
+    route,
+    profileInfo,
+    stopRouteIndexByEvent,
+    stopLikeRouteIndexByEvent,
+    eventRanges,
+  ]);
+
+  hoverSelectionRef.current = hoverSelection;
+
+  useEffect(() => {
+    if (!pendingDayResetRef.current) return;
+    if (!timeSliderEnabled || !timeWarp || !profileInfo || !route) return;
+    pendingDayResetRef.current = false;
+    const s = timeWarp.startSeconds;
+    selectionDrivenHoverRef.current = true;
+    setHoverSeconds(s);
+    scheduleHoverDm(polyMAtSeconds(s), true);
+  }, [
+    activeCyclethon,
+    activeDayIndex,
+    timeSliderEnabled,
+    timeWarp,
+    profileInfo,
+    route,
+    polyMAtSeconds,
+    scheduleHoverDm,
+  ]);
 
   // When selecting an event, move the hover marker:
   // - stop: jump to the stop location (if we can resolve it)
@@ -721,8 +1107,8 @@ export function RouteMap3D() {
       if (routeIdx == null) return;
       const pm = profileInfo.profile[routeIdx]?.polyM ?? null;
       if (pm != null) {
-        selectionDrivenHoverRef.current = true;
-        setHoverDM(pm);
+        if (Number.isFinite(e.seconds)) setHoverSeconds(e.seconds);
+        scheduleHoverDm(pm, true);
       }
       return;
     }
@@ -732,8 +1118,8 @@ export function RouteMap3D() {
     const mid = Math.floor((selectedRange.start + selectedRange.end) / 2);
     const pm = profileInfo.profile[mid]?.polyM ?? null;
     if (pm != null) {
-      selectionDrivenHoverRef.current = true;
-      setHoverDM(pm);
+      if (timeSliderEnabled) setHoverSeconds(secondsAtPolyM(pm));
+      scheduleHoverDm(pm, true);
     }
   }, [
     selectedEventIdx,
@@ -743,21 +1129,16 @@ export function RouteMap3D() {
     selectedRange,
     stopRouteIndexByEvent,
     stopLikeRouteIndexByEvent,
+    timeSliderEnabled,
+    secondsAtPolyM,
+    scheduleHoverDm,
   ]);
 
-  // When hoverDM changes (user scrub / slider), select the matching event.
+  // When hoverDM changes (user scrub / slider), select the matching event (throttled).
   useEffect(() => {
-    if (selectionDrivenHoverRef.current) {
-      selectionDrivenHoverRef.current = false;
-      return;
-    }
-    if (hoverDM == null || !hoverSelection) return;
-    const bestIdx = hoverSelection(hoverDM);
-    if (bestIdx !== selectedEventIdx) {
-      hoverDrivenSelectionRef.current = true;
-      setSelectedEventIdx(bestIdx);
-    }
-  }, [hoverDM, hoverSelection, selectedEventIdx]);
+    if (hoverDM == null) return;
+    scheduleSelectionFromHover(hoverDM);
+  }, [hoverDM, scheduleSelectionFromHover]);
 
   const waypointMarkers = useMemo((): WaypointMarker[] => {
     if (!route || !profileInfo) return [];
@@ -827,6 +1208,12 @@ export function RouteMap3D() {
     if (!ml.getLayer(layer.id)) {
       ml.addLayer(layer);
     }
+  }, []);
+
+  const applyVehicleHighZoomScale = useCallback((zoom: number) => {
+    const scale = highZoomSizeScale(zoom);
+    bicycleLayerRef.current?.setHighZoomScale(scale);
+    suvLayerRef.current?.setHighZoomScale(scale);
   }, []);
 
   // Create the custom 3-D layer once the map is ready.
@@ -912,6 +1299,7 @@ export function RouteMap3D() {
   useEffect(() => {
     if (!followBike) return;
     if (mapSettling) return;
+    if (sliderScrubbingRef.current) return;
     if (!hoverPoint) return;
     const ml = mapRef.current?.getMap();
     if (!ml) return;
@@ -1133,6 +1521,13 @@ export function RouteMap3D() {
             />
             Load file…
           </label> */}
+          <a
+            href={route?.youtube ?? itineraryDay?.youtube ?? ""}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Youtube
+          </a>
         </div>
         {route && route.people.length > 0 ? (
           <div className="route3d__peopleBar">
@@ -1169,6 +1564,14 @@ export function RouteMap3D() {
             onLoad={() => {
               ensureBicycleLayer();
               ensureSuvLayer();
+              const z = mapRef.current?.getZoom?.();
+              if (typeof z === "number" && Number.isFinite(z)) {
+                applyVehicleHighZoomScale(z);
+              }
+            }}
+            onZoomEnd={(e) => {
+              console.log("onZoomEnd", e.viewState.zoom);
+              applyVehicleHighZoomScale(e.viewState.zoom);
             }}
             dragRotate
             pitchWithRotate
@@ -1246,31 +1649,31 @@ export function RouteMap3D() {
               <Marker
                 longitude={hoverPoint.lon}
                 latitude={hoverPoint.lat}
-                anchor="bottom"
-                offset={[0, -20]}
+                anchor="right"
+                offset={[-20, 20]}
               >
                 <div className="route3d__cyclistBadges">
                   {activeCyclists.map((c) =>
                     c.image ? (
                       <div
-                        key={c.name}
+                        key={c.alias}
                         className="route3d__cyclistBadge"
-                        title={c.name}
+                        title={c.alias}
                       >
                         <img
                           src={c.image}
-                          alt={c.name}
+                          alt={c.alias}
                           className="route3d__cyclistBadgeImg"
                         />
                       </div>
                     ) : (
                       <div
-                        key={c.name}
+                        key={c.alias}
                         className="route3d__cyclistBadge route3d__cyclistBadge--circle"
-                        title={c.name}
+                        title={c.alias}
                       >
                         <span className="route3d__cyclistBadgeInitial">
-                          {c.name[0]}
+                          {c.alias[0]}
                         </span>
                       </div>
                     ),
@@ -1455,11 +1858,16 @@ export function RouteMap3D() {
           </aside>
         ) : null}
 
-        <div
-          className="route3d__profile"
+        <a.div
+          className={`route3d__profile${elevationProfileOpen ? " route3d__profile--open" : ""}`}
           onClick={() => setElevationProfileOpen(!elevationProfileOpen)}
+          style={{
+            opacity: elevationProps.opacity,
+            maxWidth: elevationProps.maxWidth,
+            width: elevationProps.width,
+          }}
         >
-          <div className="route3d__profileHeader">
+          <div className={`route3d__profileHeader`}>
             {profileInfo
               ? `${formatKm(profileInfo.totalDistM)}${profileInfo.totalPolyM > profileInfo.totalDistM + 100 ? ` (${formatKm(profileInfo.totalPolyM)} incl. detour)` : ""} | ${formatM(profileInfo.minEle)} - ${formatM(profileInfo.maxEle)}`
               : "Load a route to see stats"}
@@ -1473,39 +1881,84 @@ export function RouteMap3D() {
               <path d="M18 7.05a1 1 0 0 0-1-1L9 6a1 1 0 0 0 0 2h5.56l-8.27 8.29a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0L16 9.42V15a1 1 0 0 0 1 1 1 1 0 0 0 1-1z" />
             </svg>
           </div>
-          {elevationProfileOpen && profileInfo ? (
-            <ElevationProfile
-              profile={profileInfo.profile}
-              minEle={profileInfo.minEle}
-              maxEle={profileInfo.maxEle}
-              totalDistM={profileInfo.totalDistM}
-              hoverDM={hoverDM != null ? polyMToRouteM(profileInfo.profile, hoverDM) : null}
-              waypointMarkers={waypointMarkers}
-            />
-          ) : null}
-        </div>
-
-        <div className="route3d__slider">
-          {profileInfo && profileInfo.totalPolyM > 0 && (
-            <div className="route3d__profileSliderRow">
-              <TrackSlider
-                min={0}
-                max={profileInfo.totalPolyM / 1000}
-                value={(hoverDM ?? 0) / 1000}
-                displayValue={
-                  hoverDM != null
-                    ? polyMToRouteM(profileInfo.profile, hoverDM) / 1000
-                    : 0
-                }
-                onChange={(km) => setHoverDM(km * 1000)}
-                stops={itineraryStops.stopsKm}
-                stopLabels={itineraryStops.stopLabelsKm}
-                zoom={1.2}
-                unit={"km"}
-              />
+          <a.div
+            className="route3d__profileBody"
+            style={{
+              height: elevationProps.bodyHeight,
+              opacity: elevationProps.bodyOpacity,
+              transform: elevationProps.bodyY.to((y) => `translateY(${y}px)`),
+              pointerEvents: elevationProfileOpen ? "auto" : "none",
+            }}
+          >
+            <div>
+              {profileInfo ? (
+                <ElevationProfile
+                  profile={profileInfo.profile}
+                  minEle={profileInfo.minEle}
+                  maxEle={profileInfo.maxEle}
+                  totalDistM={profileInfo.totalDistM}
+                  hoverDM={
+                    hoverDM != null
+                      ? polyMToRouteM(profileInfo.profile, hoverDM)
+                      : null
+                  }
+                  waypointMarkers={waypointMarkers}
+                />
+              ) : null}
             </div>
-          )}
-        </div>
+          </a.div>
+        </a.div>
+
+        {activeRouteKind !== "all" && (
+          <div className="route3d__slider">
+            {profileInfo && profileInfo.totalPolyM > 0 && (
+              <div className="route3d__profileSliderRow">
+                {timeSliderEnabled && timeWarp ? (
+                  <TrackSlider
+                    min={0}
+                    max={timeWarp.totalWarp}
+                    value={timeWarp.warpAtSeconds(hoverSeconds)}
+                    displayValue={hoverSeconds}
+                    formatDisplayValue={formatHms}
+                    onScrubChange={(scrubbing) => {
+                      sliderScrubbingRef.current = scrubbing;
+                    }}
+                    onChange={(w) => {
+                      const s = timeWarp.secondsAtWarp(w);
+                      setHoverSeconds(s);
+                      scheduleHoverDm(polyMAtSeconds(s), true);
+                    }}
+                    stops={warpedStops.stops}
+                    stopLabels={warpedStops.labels}
+                    snapThreshold={Math.max(2, timeWarp.totalWarp * 0.01)}
+                    zoom={1.2}
+                    trackLengthPx={1024}
+                    unit=""
+                  />
+                ) : (
+                  <TrackSlider
+                    min={0}
+                    max={profileInfo.totalPolyM / 1000}
+                    value={(hoverDM ?? 0) / 1000}
+                    displayValue={
+                      hoverDM != null
+                        ? polyMToRouteM(profileInfo.profile, hoverDM) / 1000
+                        : 0
+                    }
+                    onScrubChange={(scrubbing) => {
+                      sliderScrubbingRef.current = scrubbing;
+                    }}
+                    onChange={(km) => scheduleHoverDm(km * 1000)}
+                    stops={itineraryStops.stopsKm}
+                    stopLabels={itineraryStops.stopLabelsKm}
+                    zoom={1.2}
+                    unit={"km"}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

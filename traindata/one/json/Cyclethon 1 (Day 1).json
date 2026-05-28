@@ -3,8 +3,38 @@
     "file": "Cyclethon 1 (Day 1).gpx"
   },
   "name": "Cyclethon (Day 1)",
-  "people": [],
-  "cyclists": [],
+  "people": [
+    {
+      "name": "Connor Colquhoun",
+      "alias": "CDawgva",
+      "startIndex": 0,
+      "endIndex": 1878,
+      "image": null
+    },
+    {
+      "name": "Chris Broad",
+      "alias":"Abroad In Japan",
+      "startIndex": 0,
+      "endIndex": 1878,
+      "image": null
+    }
+  ],
+  "cyclists": [
+    {
+      "name": "Connor Colquhoun",
+      "alias": "CDawgva",
+      "startIndex": 0,
+      "endIndex": 1878,
+      "image": null
+    },
+    {
+      "name": "Chris Broad",
+      "alias":"Abroad In Japan",
+      "startIndex": 0,
+      "endIndex": 1878,
+      "image": null
+    }
+  ],
   "routes": [
     {
       "name": "Cyclethon (Day 1)",

@@ -20,16 +20,18 @@ export type RouteNameBubble = {
 };
 
 export type RoutePerson = {
-  name: string;
+  name: string | null;
+  alias: string;
   role: string | null;
   image: string | null;
 };
 
 export type RouteCyclist = {
-  name: string;
+  alias: string;
   startIndex: number;
   endIndex: number;
   image: string | null;
+  name: string | null;
 };
 
 export type LoadedRoute = {
@@ -74,15 +76,16 @@ function parseCyclistsFromDayJson(obj: Record<string, unknown>): RouteCyclist[] 
   return raw
     .map((cUnknown) => {
       const c = isRecord(cUnknown) ? cUnknown : {};
-      const name = typeof c.name === "string" ? c.name : null;
-      if (!name) return null;
+      const alias = typeof c.alias === "string" ? c.alias : null;
+      if (!alias) return null;
       // Accept both camelCase variants used across JSON files
       const startIndex =
         numOrNull(c.startIndex) ?? numOrNull(c.startIdx) ?? 0;
       const endIndex =
         numOrNull(c.endIndex) ?? numOrNull(c.endIdx) ?? 0;
       const image = typeof c.image === "string" ? c.image : null;
-      return { name, startIndex, endIndex, image };
+      const name = typeof c.name === "string" ? c.name : null;
+      return { alias, startIndex, endIndex, image, name };
     })
     .filter((c): c is RouteCyclist => c !== null);
 }
@@ -93,10 +96,15 @@ function parsePeopleFromDayJson(obj: Record<string, unknown>): RoutePerson[] {
     .map((pUnknown) => {
       const p = isRecord(pUnknown) ? pUnknown : {};
       const name = typeof p.name === "string" ? p.name : null;
-      if (!name) return null;
+      const alias =
+        (typeof p.alias === "string" ? p.alias : null) ??
+        (typeof p.name === "string"
+          ? p.name.toLowerCase().replace(/\s+/g, "_")
+          : null);
+      if (!alias) return null;
       const role = typeof p.role === "string" ? p.role : null;
       const image = typeof p.image === "string" ? p.image : null;
-      return { name, role, image };
+      return { name, alias, role, image };
     })
     .filter((p): p is RoutePerson => p !== null);
 }

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, Map as MaplibreMap } from "maplibre-gl";
+import { disposeObject3D, disposeScene } from "./threeDispose";
 
 /**
  * Apparent real-world size of the model in metres.
@@ -11,8 +12,8 @@ import type { CustomLayerInterface, Map as MaplibreMap } from "maplibre-gl";
 // Scale model by zoom, clamped to a sensible range (in metres).
 const MODEL_MAX_SIZE_M = 25;
 const MODEL_MIN_SIZE_M = 6;
-const ZOOM_AT_MAX_SIZE = 12; // zoomed out
-const ZOOM_AT_MIN_SIZE = 16; // zoomed in
+const ZOOM_AT_MAX_SIZE = 10; // zoomed out
+const ZOOM_AT_MIN_SIZE = 17; // zoomed in
 
 function clamp01(x: number) {
   return Math.max(0, Math.min(1, x));
@@ -91,8 +92,19 @@ export class BicycleLayer implements CustomLayerInterface {
   private _yawRad = 0;
   private _pitchRad = 0;
   private _rollRad = 0;
+  private _disposed = false;
+  /** Extra multiplier from map `onZoomEnd` (shrinks model when zoom > 17). */
+  private _highZoomScale = 1;
 
   constructor(private readonly modelUrl: string) {}
+
+  /** Apply scale from `highZoomSizeScale(zoom)` (RouteMap3D `onZoomEnd`). */
+  setHighZoomScale(scale: number) {
+    const next = Number.isFinite(scale) ? Math.max(0, scale) : 1;
+    if (next === this._highZoomScale) return;
+    this._highZoomScale = next;
+    this._map?.triggerRepaint();
+  }
 
   /** Update hover position. Pass null/null to hide the bicycle. */
   setPosition(lng: number | null, lat: number | null, alt = 0): void {
@@ -122,6 +134,7 @@ export class BicycleLayer implements CustomLayerInterface {
   }
 
   onAdd(map: MaplibreMap, gl: WebGL2RenderingContext | WebGLRenderingContext): void {
+    this._disposed = false;
     this._map = map;
 
     // Lights – bright enough for outdoor GLB/PBR materials.
@@ -134,10 +147,14 @@ export class BicycleLayer implements CustomLayerInterface {
     loader.load(
       this.modelUrl,
       (gltf) => {
+        if (this._disposed) {
+          disposeObject3D(gltf.scene);
+          return;
+        }
         this._model = gltf.scene;
         tintObject3D(this._model, 0x8e44ac);
         this._scene.add(this._model);
-        map.triggerRepaint();
+        this._map?.triggerRepaint();
       },
       undefined,
       (err) => console.error("[BicycleLayer] Failed to load GLB:", err),
@@ -162,7 +179,8 @@ export class BicycleLayer implements CustomLayerInterface {
     const coord = MercatorCoordinate.fromLngLat([lng, lat], this._altitude);
     const zoom = this._map?.getZoom?.() ?? ZOOM_AT_MAX_SIZE;
     const t = clamp01((zoom - ZOOM_AT_MAX_SIZE) / (ZOOM_AT_MIN_SIZE - ZOOM_AT_MAX_SIZE));
-    const sizeM = lerp(MODEL_MAX_SIZE_M, MODEL_MIN_SIZE_M, t);
+    const sizeM =
+      lerp(MODEL_MAX_SIZE_M, MODEL_MIN_SIZE_M, t) * this._highZoomScale;
     const s = coord.meterInMercatorCoordinateUnits() * sizeM;
 
     /**
@@ -195,10 +213,15 @@ export class BicycleLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
-    this._scene.clear();
+    this._disposed = true;
+    if (this._model) {
+      this._scene.remove(this._model);
+      disposeObject3D(this._model);
+      this._model = null;
+    }
+    disposeScene(this._scene);
     this._renderer?.dispose();
     this._renderer = null;
-    this._model = null;
     this._map = null;
   }
 }

@@ -7,6 +7,8 @@
  *   - yt-dlp  (https://github.com/yt-dlp/yt-dlp)
  *   - ffmpeg  (https://ffmpeg.org)
  *
+ * YouTube-facing yt-dlp calls are spaced by 10s (see scripts/lib/ytdlp_sleep.js) to limit 429s.
+ *
  * Usage:
  *   node grab_video_frames.js <path/to/itenary.json> [--day <n>] [--all-events] [--stops-only]
  *                             [--cycling-only] [--cookies-from-browser [browser]] [--cookies <file>]
@@ -31,6 +33,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { join } from "path";
+import { runYtdlpYoutubeRequest } from "./lib/ytdlp_sleep.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -149,11 +152,13 @@ async function resolveYoutubeStreamUrlOnce(ytdlpPath, youtubeUrl, ytdlpExtra = [
   let lastErr = "";
   for (const { label, args } of attempts) {
     try {
-      const { stdout, stderr } = await execFileAsync(ytdlpPath, args, {
-        windowsHide: true,
-        maxBuffer: 10 * 1024 * 1024,
-        timeout: 120000,
-      });
+      const { stdout, stderr } = await runYtdlpYoutubeRequest(() =>
+        execFileAsync(ytdlpPath, args, {
+          windowsHide: true,
+          maxBuffer: 10 * 1024 * 1024,
+          timeout: 120000,
+        }),
+      );
       const urls = stdout
         .trim()
         .split("\n")

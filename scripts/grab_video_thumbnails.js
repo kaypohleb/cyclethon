@@ -6,6 +6,8 @@
  * Requirements:
  *   - yt-dlp  (https://github.com/yt-dlp/yt-dlp)
  *
+ * YouTube-facing yt-dlp calls are spaced by 10s (see scripts/lib/ytdlp_sleep.js) to limit 429s.
+ *
  * Usage:
  *   node grab_video_thumbnails.js <path/to/itenary.json> [--day <n>]
  *
@@ -17,6 +19,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { join } from "path";
+import { runYtdlpYoutubeRequest } from "./lib/ytdlp_sleep.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -132,7 +135,9 @@ async function main() {
 
     let videoTitle = `day_${d.day}`;
     try {
-      const { stdout } = await execFileAsync(ytdlp, ["--get-title", "--no-playlist", youtubeUrl]);
+      const { stdout } = await runYtdlpYoutubeRequest(() =>
+        execFileAsync(ytdlp, ["--get-title", "--no-playlist", youtubeUrl]),
+      );
       videoTitle = sanitizePathSegment(stdout.trim());
     } catch {
       videoTitle = sanitizePathSegment(videoTitle);
@@ -141,25 +146,27 @@ async function main() {
     const dayDir = join(runDir, `day_${String(d.day).padStart(2, "0")}_${videoTitle}`);
     mkdirSync(dayDir, { recursive: true });
 
+    const day2 = String(d.day).padStart(2, "0");
+    const prefix = cycle ? `c${cycle}_d${day2}` : `d${day2}`;
+    const outTemplate = join(dayDir, `${prefix}_thumbnail.%(ext)s`);
+
     process.stdout.write(`Day ${d.day}: downloading thumbnail… `);
     try {
-      // -o sets base filename; yt-dlp will append the correct extension.
-      const day2 = String(d.day).padStart(2, "0");
-      const prefix = cycle ? `c${cycle}_d${day2}` : `d${day2}`;
-      const outTemplate = join(dayDir, `${prefix}_thumbnail.%(ext)s`);
-      await execFileAsync(
-        ytdlp,
-        [
-          "--no-playlist",
-          "--skip-download",
-          "--write-thumbnail",
-          "--convert-thumbnails",
-          "jpg",
-          "-o",
-          outTemplate,
-          youtubeUrl,
-        ],
-        { windowsHide: true, maxBuffer: 10 * 1024 * 1024, timeout: 120000 },
+      await runYtdlpYoutubeRequest(() =>
+        execFileAsync(
+          ytdlp,
+          [
+            "--no-playlist",
+            "--skip-download",
+            "--write-thumbnail",
+            "--convert-thumbnails",
+            "jpg",
+            "-o",
+            outTemplate,
+            youtubeUrl,
+          ],
+          { windowsHide: true, maxBuffer: 10 * 1024 * 1024, timeout: 120000 },
+        ),
       );
       console.log("✓");
       passed++;

@@ -2,6 +2,8 @@
 
 ## App
 
+Only install tesseract if you want to run the scripts to get the money raised and goala mount
+
 ```bash
 npm install
 npm run dev

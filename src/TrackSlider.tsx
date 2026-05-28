@@ -15,6 +15,8 @@ type TrackSliderProps = {
   /** Optional formatter for the displayed value. */
   formatDisplayValue?: (v: number) => string;
   onChange?: (v: number) => void;
+  /** Fires when the user starts/stops dragging or inertial scrubbing. */
+  onScrubChange?: (scrubbing: boolean) => void;
   stops: number[];
   stopLabels: Record<number, string>;
   snapThreshold?: number; // value-units
@@ -27,6 +29,11 @@ type TrackSliderProps = {
   zoomStep?: number;
   showZoomControls?: boolean;
   unit?: string;
+  /**
+   * Explicit scrollable track width (px). When set, overrides `range * pxPerUnit`
+   * so callers can scale length by interval vs full duration (e.g. 1h of 6h → 1/6 of max).
+   */
+  trackLengthPx?: number;
 };
 
 export default function TrackSlider({
@@ -36,6 +43,7 @@ export default function TrackSlider({
   displayValue,
   formatDisplayValue,
   onChange,
+  onScrubChange,
   stops,
   stopLabels,
   snapThreshold = 3,
@@ -48,6 +56,7 @@ export default function TrackSlider({
   // zoomStep = 0.1,
   // showZoomControls = true,
   unit = "",
+  trackLengthPx: trackLengthPxProp,
 }: TrackSliderProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -93,7 +102,10 @@ export default function TrackSlider({
 
   // Track length (px). This is the "scrollable" visual track beneath the fixed center indicator.
   const pxPerUnit = 8 * currentZoom; // tuned for touch feel; keeps DOM light (no per-unit ticks)
-  const trackLengthPx = Math.max(240, range * pxPerUnit);
+  const trackLengthPx =
+    trackLengthPxProp != null
+      ? Math.max(48, trackLengthPxProp)
+      : Math.max(240, range * pxPerUnit);
 
   const offsetRef = useRef(0); // translateX(px) applied to the track
   const isDraggingRef = useRef(false);
@@ -259,6 +271,7 @@ export default function TrackSlider({
     stopRaf();
 
     isDraggingRef.current = true;
+    onScrubChange?.(true);
 
     // Ensure offset matches current value at drag start (prevents drift in controlled mode).
     offsetRef.current = clampOffsetPx(valueToOffsetPx(currentValue));
@@ -277,10 +290,15 @@ export default function TrackSlider({
     updateFromClientX(e.clientX);
   };
 
+  const endScrub = () => {
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
+    onScrubChange?.(false);
+  };
+
   const onPointerUp = () => {
     if (!containerWidth) return;
     if (!isDraggingRef.current) return;
-    isDraggingRef.current = false;
 
     const velocityAbs = Math.abs(velocitySmoothedRef.current);
     const rawValue = offsetPxToValue(offsetRef.current);
@@ -293,12 +311,15 @@ export default function TrackSlider({
       velocityAbs < velocityThreshold &&
       closest.dist <= snapThreshold
     ) {
+      endScrub();
       animateToOffset(valueToOffsetPx(closest.stop), 160);
       return;
     }
 
     // Fast: optional inertia (small continuation), then optionally snap if it slows and is near a stop.
     if (velocityAbs >= velocityThreshold) {
+      endScrub();
+      onScrubChange?.(true);
       const v0 = velocitySmoothedRef.current; // signed
       const friction = 0.0045; // px/ms^2-ish (tuned)
       const start = performance.now();
@@ -331,6 +352,7 @@ export default function TrackSlider({
         // After inertia ends, do a final snap if it’s close enough.
         const endValue = offsetPxToValue(offsetRef.current);
         const endClosest = findClosestStop(endValue);
+        onScrubChange?.(false);
         if (endClosest && endClosest.dist <= snapThreshold) {
           animateToOffset(valueToOffsetPx(endClosest.stop), 140);
         }
@@ -342,6 +364,7 @@ export default function TrackSlider({
     }
 
     // Otherwise (no snap), just clamp + sync value.
+    endScrub();
     setValueAndOffset(rawValue);
   };
 
@@ -374,7 +397,12 @@ export default function TrackSlider({
     valueToOffsetPx,
   ]);
 
-  useEffect(() => stopRaf, []);
+  useEffect(() => {
+    return () => {
+      stopRaf();
+      if (isDraggingRef.current) onScrubChange?.(false);
+    };
+  }, [onScrubChange]);
 
   const offsetPx = offsetRef.current;
 
